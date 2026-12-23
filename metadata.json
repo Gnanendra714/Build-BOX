@@ -1,0 +1,6 @@
+{
+  "name": "Bill Box – Personal Household Asset & Payment Manager",
+  "description": "Manage digital purchase receipts, track household product warranties, monitor recurring EMI instalments, and stay ahead of credit card due dates in one private vault.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
