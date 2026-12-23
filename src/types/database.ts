@@ -28,26 +28,71 @@ export interface ProfileRow {
 export interface ProductRow {
   id: string;
   user_id: string;
-  name: string;
+  name: string | null;
+  product_name: string | null;
   category: string;
-  brand: string;
-  model: string;
+  brand: string | null;
+  model: string | null;
   purchase_date: string;
-  price: number | string;
-  shop_name: string;
-  warranty_duration: number;
-  warranty_unit: string;
-  warranty_months: number;
+  price: number | string | null;
+  purchase_price: number | string | null;
+  shop_name: string | null;
+  seller: string | null;
+  warranty_duration: number | null;
+  warranty_unit: string | null;
+  warranty_months: number | null;
   warranty_start_date: string | null;
-  warranty_expiry_date: string;
-  description: string;
+  warranty_expiry_date: string | null;
+  description: string | null;
+  notes: string | null;
+  receipt_url: string | null;
+  receipt_storage_path: string | null;
+  receipt_file_name: string | null;
+  receipt_mime_type: string | null;
+  receipt_size_bytes: number | string | null;
+  receipt_local_id: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ReceiptRow {
+  id: string;
+  user_id: string;
+  product_id: string;
+  storage_path: string | null;
+  file_path: string | null;
+  file_name: string;
+  mime_type: string;
+  size_bytes: number | string | null;
+  file_size: number | string | null;
+  is_primary: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface WarrantyRow {
+  id: string;
+  user_id: string;
+  product_id: string;
+  start_date: string;
+  duration: number;
+  unit: 'months' | 'years';
+  months: number;
+  expiry_date: string;
   notes: string;
-  receipt_url: string;
-  receipt_storage_path: string;
-  receipt_file_name: string;
-  receipt_mime_type: string;
-  receipt_size_bytes: number;
-  receipt_local_id: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface NotificationPreferencesRow {
+  user_id: string;
+  warranty_reminders_enabled: boolean;
+  emi_reminders_enabled: boolean;
+  card_reminders_enabled: boolean;
+  email_reminders_enabled: boolean;
+  push_reminders_enabled: boolean;
+  reminder_intervals: number[];
+  timezone: string;
   created_at: string;
   updated_at: string;
 }
@@ -65,10 +110,24 @@ export interface EmiRow {
   first_due_date: string;
   due_day: number;
   end_date: string;
-  total_instalments: number;
+  total_instalments: number | null;
+  total_installments: number | null;
   paid_instalments: number;
   last_paid_cycle: string;
   status: 'active' | 'completed';
+  notes: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface EmiPaymentRow {
+  id: string;
+  user_id: string;
+  emi_id: string;
+  instalment_number: number;
+  cycle_key: string;
+  amount: number | string;
+  paid_date: string;
   notes: string;
   created_at: string;
   updated_at: string;
@@ -92,6 +151,18 @@ export interface CreditCardRow {
   updated_at: string;
 }
 
+export interface CardPaymentRow {
+  id: string;
+  user_id: string;
+  card_id: string;
+  cycle_key: string;
+  amount: number | string;
+  paid_date: string;
+  notes: string;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface PaymentHistoryRow {
   id: string;
   user_id: string;
@@ -104,6 +175,17 @@ export interface PaymentHistoryRow {
   instalment_number: number;
   paid_date: string;
   notes: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PushSubscriptionRow {
+  id: string;
+  user_id: string;
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  user_agent: string;
   created_at: string;
   updated_at: string;
 }

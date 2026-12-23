@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 
 function loadEnvLocal(): Record<string, string> {
   const env: Record<string, string> = {};
@@ -202,13 +203,14 @@ async function run() {
     const userB = (await meBRes.json()) as { id: string };
     assert.notEqual(userA.id, userB.id, 'QA_USER_A_JWT and QA_USER_B_JWT must belong to different users');
 
-    const runTag = `${Date.now()}`;
-    const prodId = `QA_TEST_prod_${runTag}`;
-    const warId = `QA_TEST_war_${runTag}`;
-    const emiId = `QA_TEST_emi_${runTag}`;
-    const emiPayId = `QA_TEST_emipay_${runTag}`;
-    const cardId = `QA_TEST_card_${runTag}`;
-    const cardPayId = `QA_TEST_cardpay_${runTag}`;
+    const runTag = randomUUID();
+    const prodId = randomUUID();
+    const warId = randomUUID();
+    const receiptId = randomUUID();
+    const emiId = randomUUID();
+    const emiPayId = randomUUID();
+    const cardId = randomUUID();
+    const cardPayId = randomUUID();
     const notifId = `QA_TEST_notif_${runTag}`;
     const storagePath = `${userA.id}/${prodId}/QA_TEST_receipt.png`;
 
@@ -221,10 +223,14 @@ async function run() {
             id: prodId,
             user_id: userA.id,
             name: 'QA_TEST_Laptop',
+            product_name: 'QA_TEST_Laptop',
             category: 'Electronics',
             brand: 'QA_TEST_Brand',
             purchase_date: '2026-12-01',
             price: 125000,
+            purchase_price: 125000,
+            shop_name: 'QA_TEST_Seller',
+            seller: 'QA_TEST_Seller',
             warranty_duration: 12,
             warranty_unit: 'months',
             warranty_months: 12,
@@ -233,6 +239,41 @@ async function run() {
           }),
         });
         assert.ok(createProd.status === 201 || createProd.status === 200, `Create product failed: ${createProd.status}`);
+        const productRowRes = await fetch(
+          `${supabaseUrl}/rest/v1/products?id=eq.${prodId}&select=name,product_name,price,purchase_price,shop_name,seller`,
+          { headers: headers(jwtA) },
+        );
+        assert.equal(productRowRes.status, 200);
+        const productRows = (await productRowRes.json()) as {
+          name: string;
+          product_name: string;
+          price: number;
+          purchase_price: number;
+          shop_name: string;
+          seller: string;
+        }[];
+        assert.equal(productRows[0]?.name, productRows[0]?.product_name);
+        assert.equal(productRows[0]?.price, productRows[0]?.purchase_price);
+        assert.equal(productRows[0]?.shop_name, productRows[0]?.seller);
+
+        const invalidWarranty = await fetch(`${supabaseUrl}/rest/v1/warranties`, {
+          method: 'POST',
+          headers: { ...headers(jwtA), 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            id: randomUUID(),
+            user_id: userA.id,
+            product_id: randomUUID(),
+            start_date: '2026-12-01',
+            duration: 12,
+            unit: 'months',
+            months: 12,
+            expiry_date: '2027-12-01',
+          }),
+        });
+        assert.ok(
+          invalidWarranty.status >= 400 && invalidWarranty.status < 500,
+          `Warranty with a missing product must fail its foreign key: ${invalidWarranty.status}`,
+        );
 
         const createWar = await fetch(`${supabaseUrl}/rest/v1/warranties`, {
           method: 'POST',
@@ -250,6 +291,42 @@ async function run() {
           }),
         });
         assert.ok(createWar.status === 201 || createWar.status === 200, `Create warranty failed: ${createWar.status}`);
+
+        const createReceipt = await fetch(`${supabaseUrl}/rest/v1/receipts`, {
+          method: 'POST',
+          headers: { ...headers(jwtA), 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            id: receiptId,
+            user_id: userA.id,
+            product_id: prodId,
+            storage_path: storagePath,
+            file_path: storagePath,
+            file_name: 'QA_TEST_receipt.png',
+            mime_type: 'image/png',
+            size_bytes: TINY_PNG.byteLength,
+            file_size: TINY_PNG.byteLength,
+            is_primary: true,
+          }),
+        });
+        assert.ok(createReceipt.status === 201 || createReceipt.status === 200, `Create receipt metadata failed: ${createReceipt.status}`);
+        if (bucketStatus.receipts) {
+          const receiptUpload = await fetch(
+            `${supabaseUrl}/storage/v1/object/receipts/${storagePath}`,
+            {
+              method: 'POST',
+              headers: {
+                ...headers(jwtA),
+                'Content-Type': 'image/png',
+                'x-upsert': 'true',
+              },
+              body: TINY_PNG,
+            },
+          );
+          assert.ok(
+            receiptUpload.status === 200 || receiptUpload.status === 201,
+            `Receipt object upload failed: ${receiptUpload.status}`,
+          );
+        }
 
         const createNotif = await fetch(`${supabaseUrl}/rest/v1/notifications`, {
           method: 'POST',
@@ -273,6 +350,7 @@ async function run() {
         for (const [tbl, id] of [
           ['products', prodId],
           ['warranties', warId],
+          ['receipts', receiptId],
           ['notifications', notifId],
         ] as const) {
           const readB = await fetch(`${supabaseUrl}/rest/v1/${tbl}?id=eq.${id}`, { headers: headers(jwtB) });
@@ -299,8 +377,54 @@ async function run() {
         });
         assert.equal(profB.status, 200);
         assert.equal(((await profB.json()) as unknown[]).length, 0, 'User B must NOT read User A profile (check billbox_owner_access!)');
+
+        const profileA = await fetch(
+          `${supabaseUrl}/rest/v1/profiles?id=eq.${userA.id}&select=display_name`,
+          { headers: headers(jwtA) },
+        );
+        assert.equal(profileA.status, 200);
+        const profileRows = (await profileA.json()) as { display_name: string }[];
+        assert.equal(profileRows.length, 1, 'User A must read their own profile');
+        const originalDisplayName = profileRows[0].display_name;
+        try {
+          const updateProfile = await fetch(
+            `${supabaseUrl}/rest/v1/profiles?id=eq.${userA.id}`,
+            {
+              method: 'PATCH',
+              headers: {
+                ...headers(jwtA),
+                'Content-Type': 'application/json',
+                Prefer: 'return=representation',
+              },
+              body: JSON.stringify({ display_name: `QA_TEST_${runTag}` }),
+            },
+          );
+          assert.equal(updateProfile.status, 200, 'User A must update their own profile');
+          assert.equal(
+            ((await updateProfile.json()) as unknown[]).length,
+            1,
+            'Profile update must affect exactly the owner row',
+          );
+        } finally {
+          const restoreProfile = await fetch(
+            `${supabaseUrl}/rest/v1/profiles?id=eq.${userA.id}`,
+            {
+              method: 'PATCH',
+              headers: { ...headers(jwtA), 'Content-Type': 'application/json' },
+              body: JSON.stringify({ display_name: originalDisplayName }),
+            },
+          );
+          assert.equal(restoreProfile.status, 204, 'QA profile name must be restored');
+        }
       } finally {
+        if (bucketStatus.receipts) {
+          await fetch(`${supabaseUrl}/storage/v1/object/receipts/${storagePath}`, {
+            method: 'DELETE',
+            headers: headers(jwtA),
+          }).catch(() => undefined);
+        }
         await fetch(`${supabaseUrl}/rest/v1/notifications?id=eq.${notifId}`, { method: 'DELETE', headers: headers(jwtA) }).catch(() => undefined);
+        await fetch(`${supabaseUrl}/rest/v1/receipts?id=eq.${receiptId}`, { method: 'DELETE', headers: headers(jwtA) }).catch(() => undefined);
         await fetch(`${supabaseUrl}/rest/v1/warranties?id=eq.${warId}`, { method: 'DELETE', headers: headers(jwtA) }).catch(() => undefined);
         await fetch(`${supabaseUrl}/rest/v1/products?id=eq.${prodId}`, { method: 'DELETE', headers: headers(jwtA) }).catch(() => undefined);
       }
@@ -323,6 +447,7 @@ async function run() {
             due_day: 15,
             end_date: '2027-11-15',
             total_instalments: 12,
+            total_installments: 12,
             paid_instalments: 1,
             last_paid_cycle: '2026-12',
             status: 'active',
@@ -345,11 +470,48 @@ async function run() {
         });
         assert.ok(ep1.status === 201 || ep1.status === 200, `First EMI payment failed: ${ep1.status}`);
 
+        const invalidHistory = await fetch(`${supabaseUrl}/rest/v1/payment_history`, {
+          method: 'POST',
+          headers: { ...headers(jwtA), 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            id: randomUUID(),
+            user_id: userA.id,
+            source_type: 'emi',
+            source_id: randomUUID(),
+            title: 'QA_TEST_Invalid_Source',
+            amount: 1000,
+            cycle_key: '2026-12',
+            instalment_number: 1,
+            paid_date: '2026-12-15',
+          }),
+        });
+        assert.ok(
+          invalidHistory.status >= 400 && invalidHistory.status < 500,
+          `Payment history with a missing source must fail: ${invalidHistory.status}`,
+        );
+
+        const emiHistory = await fetch(`${supabaseUrl}/rest/v1/payment_history`, {
+          method: 'POST',
+          headers: { ...headers(jwtA), 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            id: emiPayId,
+            user_id: userA.id,
+            source_type: 'emi',
+            source_id: emiId,
+            title: 'QA_TEST_Loan',
+            amount: 1000,
+            cycle_key: '2026-12',
+            instalment_number: 1,
+            paid_date: '2026-12-15',
+          }),
+        });
+        assert.ok(emiHistory.status === 201 || emiHistory.status === 200, `EMI history insert failed: ${emiHistory.status}`);
+
         const epDup = await fetch(`${supabaseUrl}/rest/v1/emi_payments`, {
           method: 'POST',
           headers: { ...headers(jwtA), 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            id: `${emiPayId}_dup`,
+            id: randomUUID(),
             user_id: userA.id,
             emi_id: emiId,
             instalment_number: 1,
@@ -394,11 +556,28 @@ async function run() {
         });
         assert.ok(cp1.status === 201 || cp1.status === 200, `First card payment failed: ${cp1.status}`);
 
+        const cardHistory = await fetch(`${supabaseUrl}/rest/v1/payment_history`, {
+          method: 'POST',
+          headers: { ...headers(jwtA), 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            id: cardPayId,
+            user_id: userA.id,
+            source_type: 'credit_card',
+            source_id: cardId,
+            title: 'QA_TEST_Card',
+            amount: 5000,
+            cycle_key: '2026-12',
+            instalment_number: 0,
+            paid_date: '2026-12-15',
+          }),
+        });
+        assert.ok(cardHistory.status === 201 || cardHistory.status === 200, `Card history insert failed: ${cardHistory.status}`);
+
         const cpDup = await fetch(`${supabaseUrl}/rest/v1/card_payments`, {
           method: 'POST',
           headers: { ...headers(jwtA), 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            id: `${cardPayId}_dup`,
+            id: randomUUID(),
             user_id: userA.id,
             card_id: cardId,
             cycle_key: '2026-12',
@@ -413,6 +592,7 @@ async function run() {
         const cardReadB = await fetch(`${supabaseUrl}/rest/v1/credit_cards?id=eq.${cardId}`, { headers: headers(jwtB) });
         assert.equal(((await cardReadB.json()) as unknown[]).length, 0, 'User B must NOT read User A card');
       } finally {
+        await fetch(`${supabaseUrl}/rest/v1/payment_history?id=in.(${emiPayId},${cardPayId})`, { method: 'DELETE', headers: headers(jwtA) }).catch(() => undefined);
         await fetch(`${supabaseUrl}/rest/v1/emi_payments?id=eq.${emiPayId}`, { method: 'DELETE', headers: headers(jwtA) }).catch(() => undefined);
         await fetch(`${supabaseUrl}/rest/v1/emis?id=eq.${emiId}`, { method: 'DELETE', headers: headers(jwtA) }).catch(() => undefined);
         await fetch(`${supabaseUrl}/rest/v1/card_payments?id=eq.${cardPayId}`, { method: 'DELETE', headers: headers(jwtA) }).catch(() => undefined);

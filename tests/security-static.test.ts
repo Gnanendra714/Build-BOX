@@ -136,6 +136,20 @@ test('Policy reconciliation migration safely handles billbox_owner_access withou
   assert.equal(/\bdrop\s+table\b|\btruncate\s+table\b/i.test(sql), false, 'Must never drop or truncate user tables');
 });
 
+test('Schema reconciliation preserves RLS and safely converts related IDs to UUIDs', () => {
+  const sql = fs.readFileSync(
+    path.join(rootDir, 'supabase/migrations/20261223000200_billbox_products_schema_reconciliation.sql'),
+    'utf8'
+  );
+  assert.ok(sql.includes('billbox_uuid_from_legacy'), 'Legacy text IDs must map deterministically');
+  assert.ok(sql.includes("('receipts', 'product_id', 'products')"), 'Receipt FK must use the product UUID mapping');
+  assert.ok(sql.includes("('emi_payments', 'emi_id', 'emis')"), 'EMI payment FK must use the EMI UUID mapping');
+  assert.ok(sql.includes("('card_payments', 'card_id', 'credit_cards')"), 'Card payment FK must use the card UUID mapping');
+  assert.ok(sql.includes('total_installments'), 'Both EMI installment spellings must be retained');
+  assert.ok(sql.includes('product_name') && sql.includes('purchase_price') && sql.includes('seller'));
+  assert.equal(/\bdisable\s+row\s+level\s+security\b|\bdrop\s+table\b|\btruncate\s+table\b/i.test(sql), false);
+});
+
 test('Scheduled reminder Edge Function implements real server-side Web Push delivery and stale cleanup', () => {
   const fn = fs.readFileSync(
     path.join(rootDir, 'supabase/functions/dispatch-reminders/index.ts'),
@@ -146,6 +160,17 @@ test('Scheduled reminder Edge Function implements real server-side Web Push deli
   assert.ok(fn.includes('staleEndpoints'), 'Must remove expired 404/410 subscriptions');
   assert.ok(fn.includes('computeDeliveryStatus'), 'Must compute combined delivery status');
   assert.equal(fn.includes("const pushStatus: 'sent' | 'skipped' | 'failed' = 'skipped';"), false, 'Must not hardcode skipped push status');
+});
+
+test('Account deletion aborts if recursive storage cleanup fails', () => {
+  const fn = fs.readFileSync(
+    path.join(rootDir, 'supabase/functions/delete-account/index.ts'),
+    'utf8'
+  );
+  assert.ok(fn.includes('{ limit: 1000, offset }'), 'Storage listing must paginate');
+  assert.ok(fn.includes('Could not remove ${bucket} objects'), 'Storage removal errors must be surfaced');
+  assert.ok(fn.indexOf('await Promise.all([') < fn.indexOf('admin.auth.admin.deleteUser(userId)'));
+  assert.ok(fn.includes('catch (error) {'), 'Cleanup failures must prevent auth deletion');
 });
 
 console.log(`\nAll ${passed} Bill Box security & static verification tests passed.`);

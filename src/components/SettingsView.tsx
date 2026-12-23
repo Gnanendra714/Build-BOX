@@ -204,8 +204,19 @@ export function SettingsView() {
       if (!res.ok) {
         setDeleteError(res.message || 'Unable to delete account.');
       }
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : 'Unable to delete account.');
     } finally {
       setDeletingAccount(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    setProfileError(null);
+    try {
+      await signOutUser();
+    } catch (err) {
+      setProfileError(err instanceof Error ? err.message : 'Unable to sign out.');
     }
   };
 
@@ -272,7 +283,7 @@ export function SettingsView() {
 
           <button
             type="button"
-            onClick={signOutUser}
+            onClick={handleSignOut}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors cursor-pointer shrink-0"
           >
             <LogOut className="w-3.5 h-3.5" />

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Download,
@@ -37,15 +37,18 @@ export function ProductDetailDrawer({
   const { currency, dateFormat, deleteProduct, refreshReceiptUrl } = useBillBox();
   const [resolvedUrl, setResolvedUrl] = useState<string | null>(null);
   const [loadingReceipt, setLoadingReceipt] = useState(false);
+  const [receiptError, setReceiptError] = useState<string | null>(null);
   const [zoom, setZoom] = useState(1);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const deleteInFlightRef = useRef(false);
 
   useEffect(() => {
     setZoom(1);
     setConfirmDelete(false);
     setDeleteError(null);
+    setReceiptError(null);
     let activeObjectUrl: string | null = null;
     let cancelled = false;
 
@@ -56,11 +59,21 @@ export function ProductDetailDrawer({
       }
       if (product.receiptStoragePath) {
         setLoadingReceipt(true);
-        const signed = await refreshReceiptUrl(product.receiptStoragePath);
-        if (!cancelled && signed && isSafeAssetUrl(signed)) {
-          setResolvedUrl(signed);
-          setLoadingReceipt(false);
-          return;
+        try {
+          const signed = await refreshReceiptUrl(product.receiptStoragePath);
+          if (!cancelled && signed && isSafeAssetUrl(signed)) {
+            setResolvedUrl(signed);
+            setLoadingReceipt(false);
+            return;
+          }
+        } catch (error) {
+          if (!cancelled) {
+            setReceiptError(
+              error instanceof Error
+                ? error.message
+                : 'Unable to load the receipt from cloud storage.',
+            );
+          }
         }
         setLoadingReceipt(false);
       }
@@ -103,14 +116,17 @@ export function ProductDetailDrawer({
       : `${product.warrantyMonths} ${product.warrantyMonths === 1 ? 'month' : 'months'}`;
 
   const handleDelete = async () => {
+    if (deleteInFlightRef.current) return;
+    deleteInFlightRef.current = true;
     setDeleting(true);
     setDeleteError(null);
     try {
       await deleteProduct(product);
       onClose();
     } catch (err) {
-      setDeleteError(err instanceof Error ? err.message : 'Unable to delete receipt.');
+      setDeleteError(err instanceof Error ? err.message : 'Unable to delete product.');
     } finally {
+      deleteInFlightRef.current = false;
       setDeleting(false);
     }
   };
@@ -118,7 +134,9 @@ export function ProductDetailDrawer({
   return (
     <div
       className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[2px] flex justify-end"
-      onClick={onClose}
+      onClick={() => {
+        if (!deleting) onClose();
+      }}
       role="dialog"
       aria-modal="true"
       aria-label={`${product.name} receipt preview`}
@@ -144,6 +162,7 @@ export function ProductDetailDrawer({
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
+              disabled={deleting}
               onClick={() => onEdit(product)}
               className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 rounded-lg transition-colors cursor-pointer"
             >
@@ -152,6 +171,7 @@ export function ProductDetailDrawer({
             </button>
             <button
               type="button"
+              disabled={deleting}
               onClick={onClose}
               className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
               aria-label="Close preview"
@@ -243,6 +263,11 @@ export function ProductDetailDrawer({
 
           {/* Original Bill Preview */}
           <div className="space-y-2">
+            {receiptError && (
+              <p className="text-xs text-red-700" role="alert">
+                {receiptError}
+              </p>
+            )}
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0">
                 <h3 className="text-xs font-semibold text-slate-900">
@@ -343,11 +368,12 @@ export function ProductDetailDrawer({
           {confirmDelete ? (
             <div className="flex items-center justify-between w-full gap-3">
               <p className="text-xs font-medium text-red-700">
-                Delete this receipt permanently?
+                Delete product permanently? This will remove the product, warranty information, and uploaded bill. This cannot be undone.
               </p>
               <div className="flex items-center gap-2 shrink-0">
                 <button
                   type="button"
+                  disabled={deleting}
                   onClick={() => setConfirmDelete(false)}
                   className="px-2.5 py-1 text-xs font-semibold text-slate-700 bg-white border border-slate-200 rounded-md"
                 >
@@ -371,7 +397,7 @@ export function ProductDetailDrawer({
                 className="inline-flex items-center gap-1.5 text-xs font-semibold text-red-600 hover:text-red-700 cursor-pointer"
               >
                 <Trash2 className="w-3.5 h-3.5" />
-                Delete Receipt
+                Delete Product
               </button>
               <button
                 type="button"

@@ -80,9 +80,12 @@ Deno.serve(async (req: Request) => {
     return json(500, { error: profileErr.message });
   }
 
-  const { data: allPrefs } = await admin
+  const { data: allPrefs, error: prefsErr } = await admin
     .from('notification_preferences')
     .select('*');
+  if (prefsErr) {
+    return json(500, { error: prefsErr.message });
+  }
   const prefsByUser = new Map<string, Record<string, unknown>>();
   for (const row of allPrefs || []) {
     prefsByUser.set(String((row as { user_id: string }).user_id), row as Record<string, unknown>);
@@ -121,7 +124,7 @@ Deno.serve(async (req: Request) => {
         : [30, 7, 3, 1, 0],
     };
 
-    const [{ data: products }, { data: emis }, { data: cards }] = await Promise.all([
+    const [productsResult, emisResult, cardsResult] = await Promise.all([
       admin
         .from('products')
         .select('id, user_id, name, warranty_months, warranty_expiry_date')
@@ -137,12 +140,17 @@ Deno.serve(async (req: Request) => {
         .select('id, user_id, bank_name, nickname, last_four, due_day, outstanding_amount, last_paid_cycle')
         .eq('user_id', profile.id),
     ]);
+    const dataErr =
+      productsResult.error || emisResult.error || cardsResult.error;
+    if (dataErr) {
+      return json(500, { error: dataErr.message, userId: profile.id });
+    }
 
     const reminders = buildUserReminders(
       profile,
-      (products || []) as ProductRow[],
-      (emis || []) as EmiRow[],
-      (cards || []) as CardRow[]
+      (productsResult.data || []) as ProductRow[],
+      (emisResult.data || []) as EmiRow[],
+      (cardsResult.data || []) as CardRow[]
     );
 
     if (reminders.length === 0) continue;
@@ -161,7 +169,7 @@ Deno.serve(async (req: Request) => {
       }
     }
 
-    const { data: existing } = await admin
+    const { data: existing, error: existingErr } = await admin
       .from('notifications')
       .select('id')
       .eq('user_id', profile.id)
@@ -169,6 +177,9 @@ Deno.serve(async (req: Request) => {
         'id',
         reminders.map((r) => r.id)
       );
+    if (existingErr) {
+      return json(500, { error: existingErr.message, userId: profile.id });
+    }
     const existingIds = new Set((existing || []).map((row: { id: string }) => row.id));
 
     for (const r of reminders) {
@@ -262,11 +273,12 @@ Deno.serve(async (req: Request) => {
               .delete()
               .eq('user_id', profile.id)
               .in('endpoint', pushResult.staleEndpoints);
-            if (!rmErr) {
-              staleSubscriptionsRemoved += pushResult.staleEndpoints.length;
-              const staleSet = new Set(pushResult.staleEndpoints);
-              userSubscriptions = userSubscriptions.filter((s) => !staleSet.has(s.endpoint));
+            if (rmErr) {
+              return json(500, { error: rmErr.message, userId: profile.id });
             }
+            staleSubscriptionsRemoved += pushResult.staleEndpoints.length;
+            const staleSet = new Set(pushResult.staleEndpoints);
+            userSubscriptions = userSubscriptions.filter((s) => !staleSet.has(s.endpoint));
           }
         }
       }
@@ -297,6 +309,8 @@ Deno.serve(async (req: Request) => {
 
       if (!insertErr) {
         createdCount += 1;
+      } else {
+        return json(500, { error: insertErr.message, userId: profile.id });
       }
     }
   }

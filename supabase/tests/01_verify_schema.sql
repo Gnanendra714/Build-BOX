@@ -37,14 +37,33 @@ where table_schema = 'public'
       'reminder_intervals',
       'timezone'
     ))
-    or (table_name = 'products' and column_name in ('model', 'warranty_start_date', 'warranty_expiry_date', 'receipt_storage_path'))
+    or (table_name = 'products' and column_name in (
+      'product_name', 'purchase_price', 'seller', 'name', 'price', 'shop_name',
+      'model', 'warranty_start_date', 'warranty_expiry_date', 'receipt_storage_path',
+      'receipt_file_name', 'receipt_mime_type', 'receipt_size_bytes', 'receipt_local_id'
+    ))
+    or (table_name = 'emis' and column_name in ('total_instalments', 'total_installments'))
+    or (table_name = 'receipts' and column_name in ('id', 'product_id', 'storage_path', 'mime_type', 'size_bytes'))
     or (table_name = 'credit_cards' and column_name in ('card_network', 'statement_day', 'last_four', 'due_day'))
     or (table_name = 'notifications' and column_name in ('email_attempts', 'push_attempts', 'last_error', 'delivery_status', 'email_status', 'push_status'))
     or (table_name = 'push_subscriptions' and column_name in ('user_id', 'endpoint', 'p256dh', 'auth'))
   )
 order by table_name, column_name;
 
--- 3. Deduplication & uniqueness constraints
+-- 3. UUID primary/foreign-key columns used by application CRUD.
+-- Expect UUIDs for product/warranty/EMI/card/payment keys; notification event
+-- IDs and notification_states IDs intentionally remain text.
+select table_name, column_name, data_type
+from information_schema.columns
+where table_schema = 'public'
+  and (
+    (table_name in ('products', 'warranties', 'emis', 'credit_cards', 'emi_payments', 'card_payments', 'payment_history', 'receipts')
+      and column_name in ('id', 'product_id', 'emi_id', 'card_id', 'source_id'))
+    or (table_name = 'notifications' and column_name = 'target_id')
+  )
+order by table_name, column_name;
+
+-- 4. Deduplication & uniqueness constraints
 select conname, conrelid::regclass as table_name, contype
 from pg_constraint
 where conname in ('uq_emi_instalment', 'uq_card_cycle')
@@ -52,7 +71,7 @@ where conname in ('uq_emi_instalment', 'uq_card_cycle')
    or (conrelid = 'public.push_subscriptions'::regclass and contype = 'u')
 order by table_name, conname;
 
--- 4. Foreign keys on user tables
+-- 5. Foreign keys on user tables
 select
   tc.table_name,
   kcu.column_name,
@@ -68,7 +87,7 @@ where tc.table_schema = 'public'
   and tc.constraint_type = 'FOREIGN KEY'
 order by tc.table_name, kcu.column_name;
 
--- 5. Indexes across all 13 tables
+-- 6. Indexes across all 13 tables
 select tablename, indexname, indexdef
 from pg_indexes
 where schemaname = 'public'
@@ -89,7 +108,7 @@ where schemaname = 'public'
   )
 order by tablename, indexname;
 
--- 6. updated_at and auth signup triggers
+-- 7. updated_at and auth signup triggers
 select
   c.relname as table_name,
   t.tgname as trigger_name,

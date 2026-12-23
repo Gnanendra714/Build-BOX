@@ -157,23 +157,23 @@ export async function enableBrowserPushForUser(uid: string): Promise<EnablePushR
 }
 
 export async function disableBrowserPushForUser(uid: string): Promise<void> {
-  try {
-    if ('serviceWorker' in navigator) {
-      const registration = await navigator.serviceWorker.getRegistration('/sw-notifications.js');
-      const subscription = await registration?.pushManager?.getSubscription();
-      if (subscription) {
-        if (supabase) {
-          await supabase
-            .from('push_subscriptions')
-            .delete()
-            .eq('user_id', uid)
-            .eq('endpoint', subscription.endpoint);
-        }
-        await subscription.unsubscribe();
-      }
-    }
-  } catch {
-    // Ignore cleanup errors
+  if (!('serviceWorker' in navigator)) return;
+  const registration = await navigator.serviceWorker.getRegistration('/sw-notifications.js');
+  const subscription = await registration?.pushManager?.getSubscription();
+  if (!subscription) return;
+
+  if (supabase) {
+    const { error } = await supabase
+      .from('push_subscriptions')
+      .delete()
+      .eq('user_id', uid)
+      .eq('endpoint', subscription.endpoint);
+    if (error) throw new Error(`Push subscription could not be removed: ${error.message}`);
+  }
+
+  const unsubscribed = await subscription.unsubscribe();
+  if (!unsubscribed) {
+    throw new Error('The browser did not remove the push subscription.');
   }
 }
 

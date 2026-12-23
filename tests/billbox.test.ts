@@ -12,8 +12,6 @@ import {
 } from '../src/types/billbox.ts';
 import {
   addMonthsToIsoDate,
-  buildCardPaymentId,
-  buildEmiPaymentId,
   formatCurrency,
   formatDateByPreference,
   formatReadableDate,
@@ -27,9 +25,15 @@ import {
 } from '../src/utils/dates.ts';
 import { computeSmartNotifications } from '../src/services/notifications.ts';
 import {
+  isMissingReceiptObjectError,
   normalizeReceiptMimeType,
   validateReceiptFile,
 } from '../src/utils/receiptStorage.ts';
+import {
+  createReceiptDeletionPlan,
+  deleteProductWithReceiptActions,
+  deleteReceiptWithActions,
+} from '../src/utils/receiptDeletion.ts';
 import {
   isValidVerifiedSender,
   resolveEmailProviderConfig,
@@ -142,7 +146,6 @@ test('EMI totalPayable, interest estimate, principal, and deduplication IDs', ()
 
   const schedule = generateEmiSchedule(emi, new Date(2026, 2, 10));
   assert.equal(schedule[1].dueDateIso, '2026-02-28');
-  assert.equal(buildEmiPaymentId('emi1', 3), 'pay_emi_emi1_inst_3');
 });
 
 test('Credit card cycle state clamps due dates and respects paid cycle', () => {
@@ -171,7 +174,6 @@ test('Credit card cycle state clamps due dates and respects paid cycle', () => {
     new Date(2025, 1, 25)
   );
   assert.equal(paid.isPaidThisCycle, true);
-  assert.equal(buildCardPaymentId('c1', '2025-02'), 'pay_card_c1_2025-02');
 });
 
 test('Smart notifications format in INR + DD MMM YYYY and stop after payment', () => {
@@ -231,6 +233,14 @@ test('Receipt MIME normalization and safe asset URL validation', () => {
   assert.equal(normalizeReceiptMimeType('image/jpg', 'bill.jpg'), 'image/jpeg');
   assert.equal(normalizeReceiptMimeType('image/pjpeg', 'bill.jpeg'), 'image/jpeg');
   assert.equal(normalizeReceiptMimeType('', 'invoice.pdf'), 'application/pdf');
+  assert.equal(
+    isMissingReceiptObjectError({ statusCode: '404', message: 'Object not found' }),
+    true,
+  );
+  assert.equal(
+    isMissingReceiptObjectError({ statusCode: '403', message: 'Object not found' }),
+    false,
+  );
 
   const fakeFile = { name: 'virus.exe', type: 'application/x-msdownload', size: 100 } as File;
   assert.ok(validateReceiptFile(fakeFile)?.includes('Only JPG'));
@@ -284,6 +294,7 @@ test('Supabase migration files, RLS, private buckets, and Vercel config exist cl
     'supabase/migrations/20261222000100_billbox_base_schema.sql',
     'supabase/migrations/20261222000200_billbox_safe_alter_existing.sql',
     'supabase/migrations/20261222000300_billbox_rls_and_storage.sql',
+    'supabase/migrations/20261223000200_billbox_products_schema_reconciliation.sql',
     'supabase/tests/01_verify_schema.sql',
     'supabase/tests/02_verify_rls.sql',
     'supabase/tests/03_verify_storage.sql',
@@ -328,6 +339,31 @@ test('Supabase migration files, RLS, private buckets, and Vercel config exist cl
   const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
   assert.equal(Boolean(pkg.dependencies?.firebase), false);
   assert.equal(Boolean(pkg.dependencies?.['@supabase/supabase-js']), true);
+});
+
+test('Database reconciliation uses UUID keys and keeps legacy product/EMI fields compatible', () => {
+  const migration = fs.readFileSync(
+    path.join(rootDir, 'supabase/migrations/20261223000200_billbox_products_schema_reconciliation.sql'),
+    'utf8'
+  );
+  const context = fs.readFileSync(
+    path.join(rootDir, 'src/context/BillBoxContext.tsx'),
+    'utf8'
+  );
+  assert.ok(migration.includes('billbox_uuid_from_legacy'));
+  assert.ok(migration.includes("('emi_payments', 'emi_id', 'emis')"));
+  assert.ok(migration.includes("('card_payments', 'card_id', 'credit_cards')"));
+  assert.ok(migration.includes('total_installments'));
+  assert.ok(migration.includes('product_name'));
+  assert.ok(migration.includes('purchase_price'));
+  assert.ok(migration.includes('seller'));
+  assert.ok(context.includes('crypto.randomUUID()'));
+  assert.ok(context.includes('product_name: sanitized.name'));
+  assert.ok(context.includes('purchase_price: sanitized.price'));
+  assert.ok(context.includes('seller: sanitized.shopName'));
+  assert.equal(context.includes('buildEmiPaymentId'), false);
+  assert.equal(context.includes('buildCardPaymentId'), false);
+  assert.equal(/\bdrop\s+table\b|\btruncate\s+table\b/i.test(migration), false);
 });
 
 import { buildUserReminders } from '../supabase/functions/dispatch-reminders/reminderEngine.ts';
@@ -615,7 +651,214 @@ test('Web Push provider validates VAPID subject, HTTPS endpoints, and config', (
   assert.equal(computeDeliveryStatus('skipped', 'sent'), 'sent');
   assert.equal(computeDeliveryStatus('failed', 'skipped'), 'failed');
   assert.equal(computeDeliveryStatus('skipped', 'skipped'), 'skipped');
+
 });
+
+async function testReceiptDeletionWorkflows() {
+  const userId = '11111111-1111-4111-8111-111111111111';
+  const productId = '22222222-2222-4222-8222-222222222222';
+  const receiptId = '33333333-3333-4333-8333-333333333333';
+  const receiptProduct = {
+    id: productId,
+    receiptStoragePath: `${userId}/${productId}/receipt.png`,
+    receiptLocalId: '',
+  };
+  const receiptRow = {
+    id: receiptId,
+    product_id: receiptProduct.id,
+    user_id: userId,
+    storage_path: receiptProduct.receiptStoragePath,
+    file_path: null,
+  };
+  const receiptCalls: string[] = [];
+  const receiptActions = {
+    removeAsset: async (storagePath: string, localId: string) => {
+      receiptCalls.push(`asset:${storagePath}:${localId}`);
+    },
+    clearProductReceipt: async (productId: string, userId: string) => {
+      receiptCalls.push(`clear:${productId}:${userId}`);
+    },
+    deleteReceiptRow: async (
+      receiptId: string,
+      productId: string,
+      userId: string,
+    ) => {
+      receiptCalls.push(`receipt:${receiptId}:${productId}:${userId}`);
+    },
+    deleteWarrantyRows: async (productId: string, userId: string) => {
+      receiptCalls.push(`warranty:${productId}:${userId}`);
+    },
+    deleteProductRow: async (productId: string, userId: string) => {
+      receiptCalls.push(`product:${productId}:${userId}`);
+    },
+  };
+
+  const imagePlan = createReceiptDeletionPlan(
+    receiptProduct,
+    userId,
+    [receiptRow],
+  );
+  await deleteReceiptWithActions(imagePlan, receiptActions);
+  assert.deepEqual(receiptCalls, [
+    `asset:${userId}/${productId}/receipt.png:`,
+    `clear:${productId}:${userId}`,
+    `receipt:${receiptId}:${productId}:${userId}`,
+  ]);
+  assert.equal(receiptCalls.some((call) => call.startsWith('product:')), false);
+  passed += 1;
+  console.log('PASS: Deleting a receipt image removes its own storage object and UUID row only');
+
+  const noImageCalls: string[] = [];
+  const noImagePlan = createReceiptDeletionPlan(
+    { ...receiptProduct, receiptStoragePath: '', receiptLocalId: '' },
+    userId,
+    [],
+  );
+  await deleteReceiptWithActions(noImagePlan, {
+    ...receiptActions,
+    removeAsset: async (storagePath: string, localId: string) => {
+      noImageCalls.push(`asset:${storagePath}:${localId}`);
+    },
+    clearProductReceipt: async (productId: string, userId: string) => {
+      noImageCalls.push(`clear:${productId}:${userId}`);
+    },
+    deleteReceiptRow: async (
+      receiptId: string,
+      productId: string,
+      userId: string,
+    ) => {
+      noImageCalls.push(`receipt:${receiptId}:${productId}:${userId}`);
+    },
+  });
+  assert.deepEqual(noImageCalls, [`clear:${productId}:${userId}`]);
+  passed += 1;
+  console.log('PASS: Deleting a receipt without an image still clears its owned metadata safely');
+
+  const productCalls: string[] = [];
+  const associatedPlan = createReceiptDeletionPlan(
+    receiptProduct,
+    userId,
+    [
+      receiptRow,
+      {
+        id: '44444444-4444-4444-8444-444444444444',
+        product_id: receiptProduct.id,
+        user_id: userId,
+        storage_path: `${userId}/${productId}/secondary.pdf`,
+        file_path: null,
+      },
+      {
+        id: 'other-user-receipt',
+        product_id: receiptProduct.id,
+        user_id: '55555555-5555-4555-8555-555555555555',
+        storage_path: '55555555-5555-4555-8555-555555555555/other.png',
+        file_path: null,
+      },
+    ],
+  );
+  await deleteProductWithReceiptActions(associatedPlan, {
+    ...receiptActions,
+    removeAsset: async (storagePath: string, localId: string) => {
+      productCalls.push(`asset:${storagePath}:${localId}`);
+    },
+    deleteReceiptRow: async (
+      receiptId: string,
+      productId: string,
+      userId: string,
+    ) => {
+      productCalls.push(`receipt:${receiptId}:${productId}:${userId}`);
+    },
+    deleteWarrantyRows: async (productId: string, userId: string) => {
+      productCalls.push(`warranty:${productId}:${userId}`);
+    },
+    deleteProductRow: async (productId: string, userId: string) => {
+      productCalls.push(`product:${productId}:${userId}`);
+    },
+  });
+  assert.deepEqual(productCalls, [
+    `asset:${userId}/${productId}/receipt.png:`,
+    `asset:${userId}/${productId}/secondary.pdf:`,
+    `receipt:${receiptId}:${productId}:${userId}`,
+    `receipt:44444444-4444-4444-8444-444444444444:${productId}:${userId}`,
+    `warranty:${productId}:${userId}`,
+    `product:${productId}:${userId}`,
+  ]);
+  passed += 1;
+  console.log('PASS: Product deletion removes owned receipt and warranty rows before deleting the product');
+
+  const missingStorageCalls: string[] = [];
+  await deleteProductWithReceiptActions(associatedPlan, {
+    ...receiptActions,
+    removeAsset: async (storagePath: string) => {
+      if (storagePath) {
+        const error = { statusCode: '404', message: 'Object not found' };
+        if (!isMissingReceiptObjectError(error)) throw new Error(error.message);
+        missingStorageCalls.push(`missing:${storagePath}`);
+      }
+    },
+    deleteReceiptRow: async (receiptId) => {
+      missingStorageCalls.push(`receipt:${receiptId}`);
+    },
+    deleteWarrantyRows: async () => {
+      missingStorageCalls.push('warranty');
+    },
+    deleteProductRow: async () => {
+      missingStorageCalls.push('product');
+    },
+  });
+  assert.deepEqual(missingStorageCalls, [
+    `missing:${userId}/${productId}/receipt.png`,
+    `missing:${userId}/${productId}/secondary.pdf`,
+    `receipt:${receiptId}`,
+    'receipt:44444444-4444-4444-8444-444444444444',
+    'warranty',
+    'product',
+  ]);
+  passed += 1;
+  console.log('PASS: Missing receipt storage objects do not block product deletion');
+
+  const failedDeletionCalls: string[] = [];
+  await assert.rejects(
+    deleteProductWithReceiptActions(associatedPlan, {
+      ...receiptActions,
+      removeAsset: async () => {},
+      deleteReceiptRow: async () => {},
+      deleteWarrantyRows: async () => {},
+      deleteProductRow: async () => {
+        failedDeletionCalls.push('product');
+        throw new Error('database delete failed');
+      },
+    }),
+    /database delete failed/,
+  );
+  assert.deepEqual(failedDeletionCalls, ['product']);
+  passed += 1;
+  console.log('PASS: Failed product database deletion rejects instead of reporting success');
+
+  const receiptContext = fs.readFileSync(
+    path.join(rootDir, 'src/context/BillBoxContext.tsx'),
+    'utf8',
+  );
+  const receiptVault = fs.readFileSync(
+    path.join(rootDir, 'src/components/ReceiptVaultView.tsx'),
+    'utf8',
+  );
+  const productDrawer = fs.readFileSync(
+    path.join(rootDir, 'src/components/ProductDetailDrawer.tsx'),
+    'utf8',
+  );
+  assert.match(receiptContext, /\.eq\("id", receiptId\)[\s\S]*?\.eq\("user_id", userId\)/);
+  assert.match(receiptContext, /file_path: sanitized\.receiptStoragePath/);
+  assert.match(receiptContext, /file_size: sanitized\.receiptSizeBytes/);
+  assert.match(receiptContext, /\.from\("receipts"\)\s*\.delete\(\)[\s\S]*?\.eq\("id", receiptId\)/);
+  assert.match(receiptContext, /\.from\("warranties"\)\s*\.delete\(\)[\s\S]*?\.eq\("product_id", productId\)[\s\S]*?\.eq\("user_id", userId\)/);
+  assert.match(receiptVault, /await deleteProduct\(pendingDelete\)/);
+  assert.match(productDrawer, /await deleteProduct\(product\)/);
+  assert.match(receiptVault, /This will remove the product, warranty information, and uploaded bill\. This cannot be undone\./);
+  assert.match(productDrawer, /Delete product permanently\? This will remove the product, warranty information, and uploaded bill\. This cannot be undone\./);
+  passed += 1;
+  console.log('PASS: Both trash confirmations invoke full product deletion with owner-scoped database operations');
+}
 
 async function runAsyncTests() {
   const validConfig = resolveWebPushConfig((k) => {
@@ -704,6 +947,8 @@ async function runAsyncTests() {
   );
   assert.equal(blockedLocal.status, 'failed');
   assert.deepEqual(blockedLocal.staleEndpoints, ['http://127.0.0.1:8080/push']);
+
+  await testReceiptDeletionWorkflows();
 
   passed += 1;
   console.log('PASS: Web Push delivery retries transient errors, cleans up 404/410 subscriptions, and blocks unsafe endpoints');

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
   ArrowUpDown,
   Edit3,
@@ -45,6 +45,7 @@ export function ReceiptVaultView({
   const [pendingDelete, setPendingDelete] = useState<ProductRecord | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const deleteInFlightRef = useRef(false);
 
   const filteredProducts = useMemo(() => {
     const q = searchText.trim().toLowerCase();
@@ -76,15 +77,17 @@ export function ReceiptVaultView({
   );
 
   const handleConfirmDelete = async () => {
-    if (!pendingDelete) return;
+    if (!pendingDelete || deleteInFlightRef.current) return;
+    deleteInFlightRef.current = true;
     setDeleting(true);
     setDeleteError(null);
     try {
       await deleteProduct(pendingDelete);
       setPendingDelete(null);
     } catch (err) {
-      setDeleteError(err instanceof Error ? err.message : 'Unable to delete receipt.');
+      setDeleteError(err instanceof Error ? err.message : 'Unable to delete product.');
     } finally {
+      deleteInFlightRef.current = false;
       setDeleting(false);
     }
   };
@@ -413,10 +416,12 @@ export function ReceiptVaultView({
       {pendingDelete && (
         <div
           className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[2px] flex items-center justify-center p-4"
-          onClick={() => setPendingDelete(null)}
+          onClick={() => {
+            if (!deleting) setPendingDelete(null);
+          }}
           role="dialog"
           aria-modal="true"
-          aria-label="Confirm delete receipt"
+          aria-label="Confirm delete product"
         >
           <div
             className="w-full max-w-sm bg-white border border-slate-200 rounded-xl p-5 shadow-xl space-y-4"
@@ -424,10 +429,10 @@ export function ReceiptVaultView({
           >
             <div>
               <h3 className="text-sm font-semibold text-slate-900">
-                Delete receipt?
+                Delete product permanently?
               </h3>
               <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-                This will permanently remove <strong className="font-semibold text-slate-900">{pendingDelete.name}</strong> and its uploaded bill file from your vault.
+                This will remove the product, warranty information, and uploaded bill. This cannot be undone.
               </p>
               {deleteError && (
                 <p className="mt-2 p-2 rounded-md bg-red-50 border border-red-200 text-xs text-red-700">
@@ -450,7 +455,7 @@ export function ReceiptVaultView({
                 onClick={handleConfirmDelete}
                 className="px-3 py-1.5 text-xs font-semibold text-white bg-red-600 hover:bg-red-700 rounded-lg disabled:opacity-60 cursor-pointer"
               >
-                {deleting ? 'Deleting...' : 'Delete'}
+                {deleting ? 'Deleting...' : 'Delete product'}
               </button>
             </div>
           </div>

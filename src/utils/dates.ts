@@ -528,15 +528,3 @@ export function formatDayOrdinal(day: number): string {
       return `${day}th`;
   }
 }
-
-export function buildEmiPaymentId(emiId: string, instalmentNumber: number): string {
-  return `pay_emi_${emiId}_inst_${instalmentNumber}`
-    .replace(/[^a-zA-Z0-9_-]/g, '_')
-    .slice(0, 128);
-}
-
-export function buildCardPaymentId(cardId: string, cycleKey: string): string {
-  return `pay_card_${cardId}_${cycleKey}`
-    .replace(/[^a-zA-Z0-9_-]/g, '_')
-    .slice(0, 128);
-}

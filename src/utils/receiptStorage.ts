@@ -124,9 +124,8 @@ export async function getSignedReceiptUrl(
   const { data, error } = await supabase.storage
     .from(RECEIPTS_BUCKET)
     .createSignedUrl(storagePath, expiresInSeconds);
-  if (error || !data?.signedUrl) {
-    return '';
-  }
+  if (error) throw new Error(`Receipt URL could not be refreshed: ${error.message}`);
+  if (!data?.signedUrl) throw new Error('Receipt URL could not be refreshed.');
   return data.signedUrl;
 }
 
@@ -141,9 +140,8 @@ export async function getSignedAvatarUrl(
   const { data, error } = await supabase.storage
     .from(AVATARS_BUCKET)
     .createSignedUrl(storagePath, expiresInSeconds);
-  if (error || !data?.signedUrl) {
-    return '';
-  }
+  if (error) throw new Error(`Profile photo URL could not be refreshed: ${error.message}`);
+  if (!data?.signedUrl) throw new Error('Profile photo URL could not be refreshed.');
   return data.signedUrl;
 }
 
@@ -190,12 +188,34 @@ export async function uploadReceiptAsset(
   }
 
   if (uploadError) {
+    const { error: cleanupErr } = await supabase.storage
+      .from(RECEIPTS_BUCKET)
+      .remove([storagePath]);
     await deleteLocalReceiptBlob(localId);
+    if (cleanupErr) {
+      throw new Error(
+        `Private receipt upload failed: ${uploadError.message}; cleanup failed: ${cleanupErr.message}`,
+      );
+    }
     throw new Error(`Private receipt upload failed: ${uploadError.message}`);
   }
 
   onProgress?.(85);
-  const signedUrl = await getSignedReceiptUrl(storagePath);
+  let signedUrl: string;
+  try {
+    signedUrl = await getSignedReceiptUrl(storagePath);
+  } catch (error) {
+    const { error: cleanupErr } = await supabase.storage
+      .from(RECEIPTS_BUCKET)
+      .remove([storagePath]);
+    await deleteLocalReceiptBlob(localId);
+    if (cleanupErr) {
+      throw new Error(
+        `${error instanceof Error ? error.message : String(error)}; uploaded receipt cleanup failed: ${cleanupErr.message}`,
+      );
+    }
+    throw error;
+  }
   onProgress?.(100);
 
   return {
@@ -232,15 +252,59 @@ export async function uploadProfileAvatar(
     upsert: true,
   });
   if (error) {
+    const { error: cleanupErr } = await supabase.storage
+      .from(AVATARS_BUCKET)
+      .remove([storagePath]);
+    if (cleanupErr) {
+      throw new Error(
+        `Avatar upload failed: ${error.message}; cleanup failed: ${cleanupErr.message}`,
+      );
+    }
     throw new Error(`Avatar upload failed: ${error.message}`);
   }
-  const avatarUrl = await getSignedAvatarUrl(storagePath);
+  let avatarUrl: string;
+  try {
+    avatarUrl = await getSignedAvatarUrl(storagePath);
+  } catch (err) {
+    const { error: cleanupErr } = await supabase.storage
+      .from(AVATARS_BUCKET)
+      .remove([storagePath]);
+    if (cleanupErr) {
+      throw new Error(
+        `${err instanceof Error ? err.message : String(err)}; uploaded profile photo cleanup failed: ${cleanupErr.message}`,
+      );
+    }
+    throw err;
+  }
   return { storagePath, signedUrl: avatarUrl };
 }
 
+export async function removeProfileAvatarAsset(storagePath: string): Promise<void> {
+  if (!storagePath || !supabase) return;
+  const { error } = await supabase.storage
+    .from(AVATARS_BUCKET)
+    .remove([storagePath]);
+  if (error) throw new Error(`Profile photo cleanup failed: ${error.message}`);
+}
+
+export function isMissingReceiptObjectError(error: {
+  statusCode?: string | number;
+  message: string;
+}): boolean {
+  return Number(error.statusCode) === 404 && /object.*not found/i.test(error.message);
+}
+
 export async function removeReceiptAsset(storagePath: string, localId: string): Promise<void> {
+  if (!storagePath && !localId) return;
   await deleteLocalReceiptBlob(localId);
-  if (storagePath && supabase) {
-    await supabase.storage.from(RECEIPTS_BUCKET).remove([storagePath]).catch(() => undefined);
+  if (!storagePath) return;
+  if (!supabase) {
+    throw new Error('Supabase is not configured; receipt storage cleanup was skipped.');
+  }
+  const { error } = await supabase.storage.from(RECEIPTS_BUCKET).remove([storagePath]);
+  if (error) {
+    if (!isMissingReceiptObjectError(error)) {
+      throw new Error(`Receipt cleanup failed: ${error.message}`);
+    }
   }
 }

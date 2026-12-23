@@ -39,21 +39,34 @@ async function emptyUserFolder(
   bucket: string,
   prefix: string
 ): Promise<void> {
-  const { data: items, error } = await admin.storage.from(bucket).list(prefix, { limit: 1000 });
-  if (error || !items || items.length === 0) return;
-
   const filePaths: string[] = [];
-  for (const item of items) {
-    const childPath = `${prefix}/${item.name}`;
-    // In Supabase Storage list(), folder placeholders have id === null
-    if (item.id === null) {
-      await emptyUserFolder(admin, bucket, childPath);
-    } else {
-      filePaths.push(childPath);
+  for (let offset = 0; ; offset += 1000) {
+    const { data: items, error } = await admin.storage
+      .from(bucket)
+      .list(prefix, { limit: 1000, offset });
+    if (error) {
+      throw new Error(`Could not list ${bucket} objects: ${error.message}`);
     }
+    if (!items?.length) break;
+
+    for (const item of items) {
+      const childPath = `${prefix}/${item.name}`;
+      if (item.id === null) {
+        await emptyUserFolder(admin, bucket, childPath);
+      } else {
+        filePaths.push(childPath);
+      }
+    }
+    if (items.length < 1000) break;
   }
-  if (filePaths.length > 0) {
-    await admin.storage.from(bucket).remove(filePaths);
+
+  for (let index = 0; index < filePaths.length; index += 1000) {
+    const { error } = await admin.storage
+      .from(bucket)
+      .remove(filePaths.slice(index, index + 1000));
+    if (error) {
+      throw new Error(`Could not remove ${bucket} objects: ${error.message}`);
+    }
   }
 }
 
@@ -106,10 +119,23 @@ Deno.serve(async (req: Request) => {
   });
 
   // Clean up private storage objects first
-  await Promise.all([
-    emptyUserFolder(admin, 'receipts', userId),
-    emptyUserFolder(admin, 'avatars', userId),
-  ]);
+  try {
+    await Promise.all([
+      emptyUserFolder(admin, 'receipts', userId),
+      emptyUserFolder(admin, 'avatars', userId),
+    ]);
+  } catch (error) {
+    return json(
+      500,
+      {
+        error:
+          error instanceof Error
+            ? error.message
+            : 'Could not clean up account storage.',
+      },
+      origin
+    );
+  }
 
   // Delete the auth user; FK ON DELETE CASCADE removes all associated database rows
   const { error: deleteErr } = await admin.auth.admin.deleteUser(userId);
